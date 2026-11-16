@@ -1,11 +1,13 @@
 import logging
+import os
 import sys
 from contextlib import asynccontextmanager
-from typing import Dict, Any
+from typing import Dict, Any, Union
 
-from fastapi import FastAPI, status
+from fastapi import FastAPI, status, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, FileResponse, HTMLResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 
 from app.core.config import settings
@@ -103,20 +105,44 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Mount Static Assets Directory for Leaflet.js Frontend
+static_dir = os.path.join(os.path.dirname(__file__), "static")
+if os.path.isdir(static_dir):
+    app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
 # Register API Version 1 Routers
 app.include_router(api_router, prefix=settings.API_V1_PREFIX)
 
 
-@app.get("/", summary="Root Health & Identity")
-async def root_identity() -> Dict[str, Any]:
-    """Returns application name, version, and documentation links."""
+@app.get("/dashboard", summary="KumbhFlow AI Real-Time Command Center", response_model=None)
+async def dashboard_view():
+    """Serves the real-time interactive Leaflet.js Command Center Dashboard."""
+    index_file = os.path.join(os.path.dirname(__file__), "static", "index.html")
+    if os.path.exists(index_file):
+        return FileResponse(index_file, media_type="text/html")
+    return HTMLResponse("<h1>KumbhFlow Command Center</h1><p>Dashboard static files not found.</p>")
+
+
+@app.get("/", summary="Root Health & Identity", response_model=None)
+async def root_identity(request: Request) -> Union[Dict[str, Any], FileResponse]:
+    """
+    Returns application name, version, and documentation links.
+    If requested by a web browser (Accept: text/html), serves the Tactical Command Center Dashboard.
+    """
+    accept_header = request.headers.get("accept", "")
+    index_file = os.path.join(os.path.dirname(__file__), "static", "index.html")
+    if "text/html" in accept_header and os.path.exists(index_file):
+        return FileResponse(index_file, media_type="text/html")
+
     return {
         "platform": settings.APP_NAME,
         "version": "2.0.0",
         "description": "Spatial Graph Modeling & Real-Time Stampede Prevention Platform",
         "mela_location": "Prayagraj Sangam Confluence (WGS84 EPSG:4326)",
+        "dashboard_url": "/dashboard",
         "docs_url": "/docs",
         "endpoints": {
+            "dashboard": "/dashboard",
             "health": "/health",
             "zones_geojson": f"{settings.API_V1_PREFIX}/spatial/zones",
             "corridors_geojson": f"{settings.API_V1_PREFIX}/spatial/corridors",
@@ -128,6 +154,10 @@ async def root_identity() -> Dict[str, Any]:
             "telemetry_ingest": f"{settings.API_V1_PREFIX}/telemetry/ingest",
             "simulator_control": f"{settings.API_V1_PREFIX}/telemetry/simulator/control",
             "simulator_status": f"{settings.API_V1_PREFIX}/telemetry/simulator/status",
+            "prediction_forecast": f"{settings.API_V1_PREFIX}/prediction/forecast",
+            "prediction_alerts": f"{settings.API_V1_PREFIX}/prediction/alerts",
+            "routing_evacuate": f"{settings.API_V1_PREFIX}/routing/evacuate",
+            "routing_prescriptions": f"{settings.API_V1_PREFIX}/routing/prescriptions",
         },
     }
 

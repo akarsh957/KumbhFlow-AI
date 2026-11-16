@@ -242,3 +242,78 @@ def corridor_orm_to_geojson(
         geometry=LineStringGeometry(coordinates=line_coordinates),
         properties=properties,
     )
+
+
+def zone_seed_to_geojson(
+    seed: Dict[str, Any],
+    headcount: int = 0,
+    density_psm: float = 0.0,
+    risk_status: RiskStatus = RiskStatus.GREEN,
+) -> ZoneFeature:
+    """
+    Converts a seed zone dictionary into a valid RFC 7946 GeoJSON Feature.
+    """
+    centroid_geom = extract_geojson_geom(seed["centroid_wkt"])
+    c_coords = centroid_geom["coordinates"]
+    centroid_tuple = (float(c_coords[0]), float(c_coords[1]))
+
+    poly_geom = extract_geojson_geom(seed["boundary_wkt"])
+    polygon_coordinates = [
+        [(float(pt[0]), float(pt[1])) for pt in ring]
+        for ring in poly_geom["coordinates"]
+    ]
+
+    z_type = seed["zone_type"]
+    if isinstance(z_type, str):
+        z_type = ZoneType(z_type)
+
+    properties = ZoneProperties(
+        id=seed["id"],
+        name=seed["name"],
+        zone_type=z_type,
+        area_sq_meters=seed["area_sq_meters"],
+        safe_capacity=seed["safe_capacity"],
+        critical_capacity=seed["critical_capacity"],
+        centroid=centroid_tuple,
+        current_headcount=headcount,
+        current_density_psm=round(density_psm, 2),
+        current_risk_status=risk_status,
+    )
+
+    return ZoneFeature(
+        id=seed["id"],
+        geometry=PolygonGeometry(coordinates=polygon_coordinates),
+        properties=properties,
+    )
+
+
+def corridor_seed_to_geojson(
+    seed: Dict[str, Any],
+    current_flow_rate: int = 0,
+) -> CorridorFeature:
+    """
+    Converts a seed corridor dictionary into a valid RFC 7946 GeoJSON Feature.
+    """
+    line_geom = extract_geojson_geom(seed["path_wkt"])
+    line_coordinates = [
+        (float(pt[0]), float(pt[1])) for pt in line_geom["coordinates"]
+    ]
+
+    properties = CorridorProperties(
+        id=seed["id"],
+        name=seed["name"],
+        source_zone_id=seed["source_zone_id"],
+        target_zone_id=seed["target_zone_id"],
+        length_meters=seed["length_meters"],
+        width_meters=seed["width_meters"],
+        max_flow_per_min=seed["max_flow_per_min"],
+        is_bidirectional=seed.get("is_bidirectional", False),
+        is_emergency_corridor=seed.get("is_emergency_corridor", False),
+        current_flow_rate=current_flow_rate,
+    )
+
+    return CorridorFeature(
+        id=seed["id"],
+        geometry=LineStringGeometry(coordinates=line_coordinates),
+        properties=properties,
+    )

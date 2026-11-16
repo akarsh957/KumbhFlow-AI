@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>KumbhFlow AI v2.0 - Prayagraj Sangam Command Center</title>
+  
+  <!-- Leaflet CSS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" 
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+  
+  <!-- FontAwesome Icons -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css"/>
+  
+  <!-- Custom CSS -->
+  <link rel="stylesheet" href="/static/css/styles.css">
+</head>
+<body>
+
+  <!-- Top Header Navigation -->
+  <header class="header-bar">
+    <div class="brand-section">
+      <div class="brand-logo">🔱</div>
+      <div>
+        <div style="display:flex; align-items:center; gap:0.5rem;">
+          <span class="brand-title">KumbhFlow AI</span>
+          <span class="brand-badge">v2.0 LIVE</span>
+        </div>
+        <div class="brand-location">Prayagraj Triveni Sangam Confluence (25.4280° N, 81.8850° E)</div>
+      </div>
+    </div>
+
+    <div class="header-status">
+      <!-- Live SSE Connection Pill -->
+      <div id="connection-pill" class="status-pill connecting">
+        <span class="status-dot"></span>
+        <span id="connection-status-text">CONNECTING SSE...</span>
+      </div>
+
+      <!-- Active Scenario Badge -->
+      <div class="scenario-badge">
+        <i class="fa-solid fa-microchip"></i> SCENARIO: <span id="active-scenario-name">NORMAL_FLOW</span>
+      </div>
+
+      <!-- Live Clock -->
+      <div class="time-display" id="live-clock">--:--:-- UTC</div>
+
+      <div class="header-links">
+        <a href="/docs" target="_blank"><i class="fa-solid fa-book"></i> API Docs</a>
+      </div>
+    </div>
+  </header>
+
+  <!-- Top KPI Cards -->
+  <section class="kpi-bar">
+    <div class="kpi-card">
+      <div>
+        <div class="kpi-label">Total Sangam Headcount</div>
+        <div class="kpi-value" id="kpi-total-headcount">--</div>
+        <div class="kpi-sub">Across 12 Confluence Sectors</div>
+      </div>
+      <div class="kpi-icon"><i class="fa-solid fa-users" style="color: #38bdf8;"></i></div>
+    </div>
+
+    <div class="kpi-card">
+      <div>
+        <div class="kpi-label">Peak Density Sector</div>
+        <div class="kpi-value" id="kpi-peak-density" style="font-size: 1.05rem;">--</div>
+        <div class="kpi-sub" id="kpi-peak-sub">0.00 persons / m²</div>
+      </div>
+      <div class="kpi-icon"><i class="fa-solid fa-chart-line" style="color: #f59e0b;"></i></div>
+    </div>
+
+    <div class="kpi-card">
+      <div>
+        <div class="kpi-label">Active Choke Points</div>
+        <div class="kpi-value" id="kpi-bottlenecks" style="color: #ef4444;">0</div>
+        <div class="kpi-sub">Corridors & Pontoon Bridges</div>
+      </div>
+      <div class="kpi-icon"><i class="fa-solid fa-triangle-exclamation" style="color: #ef4444;"></i></div>
+    </div>
+
+    <div class="kpi-card">
+      <div>
+        <div class="kpi-label">Platform Threat Status</div>
+        <div class="kpi-value" id="kpi-system-risk" style="color: #10b981;">SAFE</div>
+        <div class="kpi-sub">Real-Time Stampede Model</div>
+      </div>
+      <div class="kpi-icon"><i class="fa-solid fa-shield-halved" style="color: #10b981;"></i></div>
+    </div>
+  </section>
+
+  <!-- Main Application Body -->
+  <main class="main-layout">
+
+    <!-- Interactive Leaflet Tactical Map -->
+    <div class="map-pane">
+      <div id="leaflet-map"></div>
+
+      <!-- Floating Map Control Bar -->
+      <div class="map-overlay-tools">
+        <button class="map-tool-btn active" id="btn-toggle-zones">
+          <i class="fa-solid fa-draw-polygon"></i> Sectors (12)
+        </button>
+        <button class="map-tool-btn active" id="btn-toggle-corridors">
+          <i class="fa-solid fa-route"></i> Pathways (15)
+        </button>
+        <button class="map-tool-btn active" id="btn-toggle-pontoons">
+          <i class="fa-solid fa-bridge"></i> Pontoon Bridges
+        </button>
+        <button class="map-tool-btn" id="btn-center-sangam">
+          <i class="fa-solid fa-crosshairs"></i> Sangam Center
+        </button>
+      </div>
+
+      <!-- Map Legend -->
+      <div class="map-legend">
+        <div class="legend-title">Density & Risk Scale</div>
+        <div class="legend-item">
+          <div class="legend-color" style="background: #10b981;"></div>
+          <span>&lt; 2.0 p/m² (Normal / Green)</span>
+        </div>
+        <div class="legend-item">
+          <div class="legend-color" style="background: #f59e0b;"></div>
+          <span>2.0 - 3.0 p/m² (Elevated / Amber)</span>
+        </div>
+        <div class="legend-item">
+          <div class="legend-color" style="background: #f97316;"></div>
+          <span>3.0 - 4.0 p/m² (High Congestion)</span>
+        </div>
+        <div class="legend-item">
+          <div class="legend-color" style="background: #ef4444;"></div>
+          <span>&ge; 4.0 p/m² (Critical Stampede Danger)</span>
+        </div>
+        <div class="legend-item" style="margin-top: 4px; padding-top: 4px; border-top: 1px solid #334155;">
+          <div class="legend-color" style="background: #06b6d4; height: 3px; border-radius: 0;"></div>
+          <span>Dynamic Evacuation Route</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Sidebar Tactical Console -->
+    <aside class="sidebar-pane">
+
+      <!-- Tab Buttons -->
+      <nav class="tabs-header">
+        <button class="tab-btn active" data-tab="tab-predictions">
+          <i class="fa-solid fa-bell tab-icon"></i> Alerts
+        </button>
+        <button class="tab-btn" data-tab="tab-evacuation">
+          <i class="fa-solid fa-person-walking-arrow-right tab-icon"></i> Evacuate
+        </button>
+        <button class="tab-btn" data-tab="tab-prescriptions">
+          <i class="fa-solid fa-bullhorn tab-icon"></i> Orders
+        </button>
+        <button class="tab-btn" data-tab="tab-simulator">
+          <i class="fa-solid fa-gamepad tab-icon"></i> Simulator
+        </button>
+        <button class="tab-btn" data-tab="tab-analytics">
+          <i class="fa-solid fa-chart-column tab-icon"></i> Sectors
+        </button>
+      </nav>
+
+      <!-- TAB 1: Predictions & Early Warning Alerts -->
+      <div id="tab-predictions" class="tab-content active">
+        <div class="panel-section">
+          <div class="section-title">
+            <span>🚨 Stampede Early-Warning Alerts</span>
+            <button class="btn-secondary" id="btn-refresh-alerts" style="padding: 2px 6px; font-size: 0.7rem;">
+              <i class="fa-solid fa-rotate"></i>
+            </button>
+          </div>
+          <div id="alerts-feed-container">
+            <div style="font-size: 0.8rem; color: var(--text-dim); text-align: center; padding: 1rem;">
+              Analyzing crowd momentum...
+            </div>
+          </div>
+        </div>
+
+        <div class="panel-section">
+          <div class="section-title">
+            <span>🔮 Multi-Horizon Density Forecasts (T+5, T+15, T+30)</span>
+          </div>
+          <div id="forecast-table-container">
+            <div style="font-size: 0.8rem; color: var(--text-dim); text-align: center; padding: 1rem;">
+              Loading predictive forecasts...
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2: Dynamic Multi-Objective Evacuation Solver -->
+      <div id="tab-evacuation" class="tab-content">
+        <div class="panel-section">
+          <div class="section-title">Dynamic Evacuation Solver</div>
+          <p style="font-size: 0.75rem; color: var(--text-dim); margin-bottom: 0.75rem;">
+            Calculates lowest-congestion egress routes, bottleneck-avoiding pontoon detours, and multi-path flow splits.
+          </p>
+
+          <form id="evacuation-form">
+            <div class="form-group">
+              <label class="form-label" for="evac-source">Origin / Evacuating Sector</label>
+              <select id="evac-source" class="form-select">
+                <option value="GHAT_SANGAM_NOSE">Sangam Nose Confluence (Primary Ghat)</option>
+                <option value="GHAT_RAM_GHAT">Ram Ghat</option>
+                <option value="GHAT_DASHASHWAMEDH">Dashashwamedh Ghat</option>
+                <option value="BRIDGE_PONTOON_1">Pontoon Bridge 1</option>
+                <option value="BRIDGE_PONTOON_2">Pontoon Bridge 2</option>
+                <option value="INTERSECTION_KALI_MARG">Kali Marg Intersection</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="evac-target">Destination / Safe Holding Area</label>
+              <select id="evac-target" class="form-select">
+                <option value="HOLDING_PARADE_GROUND">Parade Ground Buffer (North)</option>
+                <option value="GHAT_ARAIL_GHAT">Arail Ghat Buffer (South)</option>
+                <option value="TRANSIT_PRAYAGRAJ_JN">Prayagraj Junction Hub</option>
+                <option value="HOSPITAL_FIELD_SECTOR3">Sector 3 Field Hospital</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="evac-count">Evacuee Count</label>
+              <input type="number" id="evac-count" class="form-input" value="5000" min="500" max="100000" step="500">
+            </div>
+
+            <div class="form-group">
+              <label class="checkbox-row">
+                <input type="checkbox" id="evac-emergency-corridors" checked>
+                <span>Authorize Reserved Emergency Egress Corridors</span>
+              </label>
+            </div>
+
+            <button type="submit" class="btn-primary" id="btn-calc-evac">
+              <i class="fa-solid fa-calculator"></i> Compute Safest Evacuation Path
+            </button>
+          </form>
+
+          <!-- Calculated Evacuation Route Results -->
+          <div id="route-result-box" class="route-result-box">
+            <div class="section-title" style="color: #38bdf8; margin-bottom: 0.5rem;">
+              <span>✅ Optimal Evacuation Solution</span>
+            </div>
+            <div class="route-meta-grid">
+              <div class="route-meta-item">
+                <div class="route-meta-label">Est. Evac Time</div>
+                <div class="route-meta-val" id="res-evac-time">-- min</div>
+              </div>
+              <div class="route-meta-item">
+                <div class="route-meta-label">Bottleneck Factor</div>
+                <div class="route-meta-val" id="res-bottleneck">1.0x</div>
+              </div>
+            </div>
+
+            <div style="font-size: 0.7rem; color: var(--text-muted); text-transform: uppercase; margin-bottom: 4px;">
+              Primary Path:
+            </div>
+            <ul class="path-step-list" id="res-primary-steps"></ul>
+
+            <div id="res-detour-container" style="margin-top: 0.75rem; display: none;">
+              <div style="font-size: 0.7rem; color: var(--status-yellow); text-transform: uppercase; margin-bottom: 4px;">
+                Split Flow Detour (<span id="res-split-pct">35%</span>):
+              </div>
+              <ul class="path-step-list" id="res-detour-steps"></ul>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 3: Tactical Ground Prescriptions -->
+      <div id="tab-prescriptions" class="tab-content">
+        <div class="panel-section">
+          <div class="section-title">
+            <span>📢 Field Directives & Orders</span>
+            <button class="btn-secondary" id="btn-refresh-prescriptions" style="padding: 2px 6px; font-size: 0.7rem;">
+              <i class="fa-solid fa-rotate"></i>
+            </button>
+          </div>
+          <p style="font-size: 0.75rem; color: var(--text-dim); margin-bottom: 0.75rem;">
+            Automated crowd dispersion directives for Police Commanders, Barricade Marshals & Loudspeaker Operators.
+          </p>
+
+          <div id="prescriptions-feed-container">
+            <div style="font-size: 0.8rem; color: var(--text-dim); text-align: center; padding: 1rem;">
+              Generating tactical orders...
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 4: Simulator & Surge Controls -->
+      <div id="tab-simulator" class="tab-content">
+        <div class="panel-section">
+          <div class="section-title">Scenario Modes</div>
+          <p style="font-size: 0.75rem; color: var(--text-dim); margin-bottom: 0.75rem;">
+            Test resilience against historic Prayagraj Kumbh crowd spikes & bridge gridlocks.
+          </p>
+
+          <div class="scenario-grid">
+            <button class="scenario-btn active" data-scenario="NORMAL_FLOW">
+              🟢 Normal Flow
+            </button>
+            <button class="scenario-btn" data-scenario="SHAHI_SNAN_SURGE">
+              🔴 Shahi Snan (3.5x)
+            </button>
+            <button class="scenario-btn" data-scenario="PONTOON_BRIDGE_BLOCKAGE">
+              🚧 Pontoon Blockage
+            </button>
+            <button class="scenario-btn" data-scenario="RAIN_STORM_SLOWDOWN">
+              🌧️ Rain Storm Slow
+            </button>
+          </div>
+        </div>
+
+        <div class="panel-section">
+          <div class="section-title">Inject Crowd Surge</div>
+          <div class="form-group">
+            <label class="form-label" for="surge-target-zone">Surge Sector</label>
+            <select id="surge-target-zone" class="form-select">
+              <option value="GHAT_SANGAM_NOSE">Sangam Nose (+Surge)</option>
+              <option value="BRIDGE_PONTOON_1">Pontoon Bridge 1</option>
+              <option value="BRIDGE_PONTOON_2">Pontoon Bridge 2</option>
+              <option value="GHAT_RAM_GHAT">Ram Ghat</option>
+              <option value="HOLDING_PARADE_GROUND">Parade Ground</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="surge-pilgrim-count">Surge Pilgrim Count</label>
+            <input type="number" id="surge-pilgrim-count" class="form-input" value="5000" min="1000" max="25000" step="1000">
+          </div>
+
+          <button class="btn-primary" id="btn-inject-surge" style="background: linear-gradient(135deg, #f97316 0%, #ef4444 100%);">
+            <i class="fa-solid fa-burst"></i> Inject Instant Crowd Surge
+          </button>
+        </div>
+
+        <div class="panel-section">
+          <div class="section-title">Simulator Status</div>
+          <div style="display: flex; gap: 0.5rem;">
+            <button class="btn-secondary" id="btn-sim-pause" style="flex:1;">
+              <i class="fa-solid fa-pause"></i> Pause Simulator
+            </button>
+            <button class="btn-secondary" id="btn-sim-resume" style="flex:1;">
+              <i class="fa-solid fa-play"></i> Resume
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 5: Sector Analytics -->
+      <div id="tab-analytics" class="tab-content">
+        <div class="panel-section">
+          <div class="section-title">Live Sector Density Monitor</div>
+          <div id="zone-analytics-container">
+            <div style="font-size: 0.8rem; color: var(--text-dim); text-align: center; padding: 1rem;">
+              Loading sector telemetry...
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </aside>
+
+  </main>
+
+  <!-- Leaflet JS -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+          integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  
+  <!-- Custom Application Script -->
+  <script src="/static/js/app.js"></script>
+</body>
+</html>

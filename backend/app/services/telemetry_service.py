@@ -283,7 +283,29 @@ class TelemetryService:
             except Exception as e:
                 logger.warning(f"Failed to fetch live states from Redis: {e}")
 
-        # Fallback
+        # Fallback to local in-memory states or generate baseline from metadata
+        if not self._memory_zone_states:
+            for zid, meta in self._zone_meta_cache.items():
+                baseline_count = int(meta["area_sq_meters"] * 0.85)
+                self._memory_zone_states[zid] = ZoneLiveState(
+                    zone_id=zid,
+                    name=meta["name"],
+                    zone_type=meta["zone_type"],
+                    area_sq_meters=meta["area_sq_meters"],
+                    safe_capacity=meta["safe_capacity"],
+                    critical_capacity=meta["critical_capacity"],
+                    headcount=baseline_count,
+                    density_psm=0.85,
+                    capacity_utilization_pct=42.5,
+                    inflow_per_min=500,
+                    outflow_per_min=500,
+                    net_flow_rate=0,
+                    avg_walking_speed_mps=1.1,
+                    risk_status=RiskStatus.GREEN,
+                    time_to_critical_mins=None,
+                    last_updated=datetime.utcnow(),
+                )
+
         return dict(self._memory_zone_states)
 
     async def get_zone_history(self, zone_id: str) -> List[Dict[str, Any]]:

@@ -51,6 +51,12 @@ d:/Kumbhflow/
     │   │   ├── crowd_simulator.py          # Weidmann walking speed physics & surge scenarios
     │   │   ├── prediction_engine.py        # Time-series momentum & logistic stampede probability
     │   │   └── routing_engine.py           # Multi-objective evacuation solver & tactical orders
+    │   ├── static/                         # Phase 4 Command Center UI Web Assets
+    │   │   ├── css/
+    │   │   │   └── styles.css              # Tactical Dark UI theme & pulse animations
+    │   │   ├── js/
+    │   │   │   └── app.js                  # Leaflet map, SSE stream consumer & routing visuals
+    │   │   └── index.html                  # Single-Page Command Center application
     │   ├── __init__.py
     │   └── main.py                         # FastAPI async lifespan app & health router
     ├── migrations/
@@ -58,11 +64,19 @@ d:/Kumbhflow/
     ├── tests/
     │   ├── test_phase1.py                  # Spatial topology & PostGIS ORM tests
     │   ├── test_phase2.py                  # Telemetry, Redis state & physics simulator tests
-    │   └── test_phase3.py                  # Prediction momentum, evacuation routing & prescriptions tests
+    │   ├── test_phase3.py                  # Prediction momentum, evacuation routing & prescriptions tests
+    │   └── test_phase4.py                  # Command Center UI, static assets & full E2E pipeline tests
     ├── .env.example                        # Configuration template
     ├── .env                                # Local environment settings
     ├── requirements.txt                    # Pinned production dependencies
     └── README.md
+├── frontend/                               # Standalone Command Center Web App
+│   ├── css/
+│   │   └── styles.css
+│   ├── js/
+│   │   └── app.js
+│   └── index.html
+└── run.py
 ```
 
 ---
@@ -244,8 +258,32 @@ Invoke-RestMethod -Uri "http://localhost:8000/api/v1/routing/evacuate" `
 Invoke-RestMethod -Uri "http://localhost:8000/api/v1/routing/prescriptions" | ConvertTo-Json -Depth 4
 ```
 
-### 10. Run Full Platform Automated Test Suite (Phases 1, 2, 3)
+### 10. Run Full Platform Automated Test Suite (Phases 1, 2, 3, 4)
 ```powershell
 py -3.11 -m pytest backend/tests -v
 ```
+
+---
+
+## 🖥️ Tactical Command Center Dashboard (Phase 4)
+
+KumbhFlow AI v2.0 includes a comprehensive, browser-based **Real-Time Tactical Command Center Dashboard** served natively by FastAPI at:
+👉 **`http://localhost:8000/dashboard`** *(or `http://localhost:8000/` in any browser)*
+
+### Key Dashboard Capabilities:
+1. **Interactive Leaflet Spatial GIS Map:**
+   - Centered on the Prayagraj Triveni Sangam Confluence (`25.4280° N, 81.8850° E`).
+   - Dynamic polygon sectors colored by live density ($\rho < 2.0$ green, $2.0-3.0$ amber, $3.0-4.0$ orange, $\ge 4.0$ flashing red stampede danger).
+   - Directed corridors with Pontoon Bridge 1 & 2 indicators and congestion multipliers.
+2. **Sub-Second Live Telemetry Feed:**
+   - Real-time Server-Sent Events (SSE) stream (`/api/v1/telemetry/stream`) updating headcounts, velocities, and choke points with zero page reloads.
+3. **Predictive Early Warning Panel:**
+   - Multi-horizon forecasts ($T+5, T+15, T+30$ mins) and stampede probability gauge cards.
+4. **Dynamic Evacuation Path Visualizer:**
+   - Interactive origin/target selection, evacuee count configuration, and immediate on-map visual rendering of primary cyan paths and alternative split detours.
+5. **Tactical Field Prescriptions:**
+   - Automated police barricade orders, gate holding intervals, and ready-to-broadcast Public Address (PA) scripts.
+6. **Scenario Stress-Testing Console:**
+   - One-click triggers for `SHAHI_SNAN_SURGE`, `PONTOON_BRIDGE_BLOCKAGE`, `RAIN_STORM_SLOWDOWN`, and instant crowd surge injection into any sector.
+
 

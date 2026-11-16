@@ -16,6 +16,10 @@ Spatial graph modeling, PostGIS database schemas, Redis live telemetry cache, Ne
   - `crowd_simulator.py`: Weidmann walking speed physics & surge scenarios
   - `prediction_engine.py`: Time-series momentum & logistic stampede probability
   - `routing_engine.py`: Multi-objective evacuation solver & tactical orders
+- `app/static/`:
+  - `index.html`: Phase 4 Real-Time Operations Command Center Dashboard
+  - `css/styles.css`: Tactical Dark UI layout and CSS pulse animations
+  - `js/app.js`: Leaflet GIS map controller, SSE stream client, and interactive routing engine
 - `app/seed/`: Realistic Prayagraj Sangam spatial dataset seed script (`kumbh_graph_seed.py`, `seed_data.py`)
 - `app/api/v1/`:
   - `spatial.py`: REST endpoints for Leaflet.js GeoJSON visualization and graph overview
@@ -27,3 +31,4 @@ Spatial graph modeling, PostGIS database schemas, Redis live telemetry cache, Ne
   - `test_phase1.py`: Spatial graph integrity & GeoJSON serialization tests
   - `test_phase2.py`: Telemetry, Redis state & physics simulator tests
   - `test_phase3.py`: Prediction momentum, evacuation routing & tactical prescriptions tests
+  - `test_phase4.py`: Command Center Dashboard, static assets & full E2E pipeline tests
