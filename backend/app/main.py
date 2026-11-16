@@ -1,0 +1,156 @@
+import logging
+import sys
+from contextlib import asynccontextmanager
+from typing import Dict, Any
+
+from fastapi import FastAPI, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy import select
+
+from app.core.config import settings
+from app.core.database import engine, check_database_health, AsyncSessionLocal
+from app.models.spatial import Zone, Corridor
+from app.services.graph_service import graph_service
+from app.services.telemetry_service import telemetry_service
+from app.services.crowd_simulator import crowd_simulator
+from app.api.v1 import api_router
+
+# Configure Structured Logging
+logging.basicConfig(
+    level=logging.INFO if not settings.DEBUG else logging.DEBUG,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    handlers=[logging.StreamHandler(sys.stdout)],
+)
+logger = logging.getLogger("kumbhflow.main")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """
+    FastAPI lifespan context manager for startup initialization and graceful shutdown.
+    """
+    logger.info(f"Starting {settings.APP_NAME} in [{settings.APP_ENV}] mode...")
+
+    # 1. Connect Redis & warm up zone metadata
+    await telemetry_service.connect_redis()
+    await telemetry_service.warm_up_zone_metadata()
+
+    # 2. Check Database and PostGIS status
+    health = await check_database_health()
+    if health["status"] == "healthy":
+        logger.info(
+            f"Database Connected: PostgreSQL with PostGIS ({health.get('postgis_version')}), "
+            f"Latency: {health.get('latency_ms')} ms"
+        )
+        # 3. Warm up in-memory NetworkX spatial graph
+        try:
+            async with AsyncSessionLocal() as session:
+                res_z = await session.execute(select(Zone))
+                zones = list(res_z.scalars().all())
+                res_c = await session.execute(select(Corridor))
+                corridors = list(res_c.scalars().all())
+
+                if zones and corridors:
+                    graph_service.build_graph_from_entities(zones, corridors)
+                    logger.info(
+                        f"In-memory graph pre-warmed: {len(zones)} zones, {len(corridors)} corridors."
+                    )
+                else:
+                    logger.info("Database empty. Run '/api/v1/spatial/seed' to populate Kumbh Mela graph.")
+        except Exception as warmup_err:
+            logger.warning(f"Graph pre-warm skipped (tables may not exist yet): {warmup_err}")
+    else:
+        logger.warning(
+            f"Database not ready during startup: {health.get('error')}. "
+            "Ensure PostgreSQL + PostGIS is running and migration 001 is applied."
+        )
+
+    # 4. Start Background Tasks: Cold Storage Periodic Flush (60s) & Live Physics Simulator (3s)
+    await telemetry_service.start_background_flush(interval_seconds=60)
+    await crowd_simulator.start()
+    logger.info("Background crowd simulator and cold storage flush workers active.")
+
+    yield
+
+    # Clean shutdown
+    logger.info("Shutting down KumbhFlow AI backend...")
+    await crowd_simulator.pause()
+    await telemetry_service.close_redis()
+    await engine.dispose()
+    logger.info("Shutdown complete.")
+
+
+app = FastAPI(
+    title=settings.APP_NAME,
+    version="2.0.0",
+    description=(
+        "Real-Time Crowd Safety, Stampede Prevention, and Dynamic Spatial Graph Routing "
+        "Platform for Massive Gatherings (Prayagraj Kumbh Mela Sangam)."
+    ),
+    lifespan=lifespan,
+    docs_url="/docs",
+    redoc_url="/redoc",
+    openapi_url="/openapi.json",
+)
+
+# CORS Configuration for Leaflet.js Frontend / Dashboard
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Register API Version 1 Routers
+app.include_router(api_router, prefix=settings.API_V1_PREFIX)
+
+
+@app.get("/", summary="Root Health & Identity")
+async def root_identity() -> Dict[str, Any]:
+    """Returns application name, version, and documentation links."""
+    return {
+        "platform": settings.APP_NAME,
+        "version": "2.0.0",
+        "description": "Spatial Graph Modeling & Real-Time Stampede Prevention Platform",
+        "mela_location": "Prayagraj Sangam Confluence (WGS84 EPSG:4326)",
+        "docs_url": "/docs",
+        "endpoints": {
+            "health": "/health",
+            "zones_geojson": f"{settings.API_V1_PREFIX}/spatial/zones",
+            "corridors_geojson": f"{settings.API_V1_PREFIX}/spatial/corridors",
+            "overview": f"{settings.API_V1_PREFIX}/spatial/overview",
+            "route": f"{settings.API_V1_PREFIX}/spatial/route",
+            "seed": f"{settings.API_V1_PREFIX}/spatial/seed",
+            "telemetry_live": f"{settings.API_V1_PREFIX}/telemetry/live",
+            "telemetry_stream_sse": f"{settings.API_V1_PREFIX}/telemetry/stream",
+            "telemetry_ingest": f"{settings.API_V1_PREFIX}/telemetry/ingest",
+            "simulator_control": f"{settings.API_V1_PREFIX}/telemetry/simulator/control",
+            "simulator_status": f"{settings.API_V1_PREFIX}/telemetry/simulator/status",
+        },
+    }
+
+
+@app.get("/health", summary="System Health & PostGIS Check")
+async def health_check() -> JSONResponse:
+    """
+    Comprehensive health check verifying PostgreSQL connection, PostGIS spatial extension,
+    and NetworkX graph state.
+    """
+    db_health = await check_database_health()
+    graph_summary = graph_service.get_summary()
+
+    is_overall_healthy = db_health["database_connected"] and db_health["postgis_enabled"]
+
+    status_code = (
+        status.HTTP_200_OK if is_overall_healthy else status.HTTP_503_SERVICE_UNAVAILABLE
+    )
+
+    payload = {
+        "status": "healthy" if is_overall_healthy else "degraded",
+        "database": db_health,
+        "spatial_graph": graph_summary,
+    }
+
+    return JSONResponse(status_code=status_code, content=payload)
