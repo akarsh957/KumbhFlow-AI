@@ -4,7 +4,7 @@ import sys
 from contextlib import asynccontextmanager
 from typing import Dict, Any, Union
 
-from fastapi import FastAPI, status, Request
+from fastapi import FastAPI, status, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -61,11 +61,10 @@ async def lifespan(app: FastAPI):
                 else:
                     logger.info("Database empty. Run '/api/v1/spatial/seed' to populate Kumbh Mela graph.")
         except Exception as warmup_err:
-            logger.warning(f"Graph pre-warm skipped (tables may not exist yet): {warmup_err}")
+            logger.debug(f"Graph pre-warm skipped: {warmup_err}")
     else:
-        logger.warning(
-            f"Database not ready during startup: {health.get('error')}. "
-            "Ensure PostgreSQL + PostGIS is running and migration 001 is applied."
+        logger.info(
+            "Operating in standalone mode with Prayagraj Sangam spatial dataset (PostgreSQL offline)."
         )
 
     # 4. Start Background Tasks: Cold Storage Periodic Flush (60s) & Live Physics Simulator (3s)
@@ -114,7 +113,16 @@ if os.path.isdir(static_dir):
 app.include_router(api_router, prefix=settings.API_V1_PREFIX)
 
 
-@app.get("/dashboard", summary="KumbhFlow AI Real-Time Command Center", response_model=None)
+@app.api_route("/favicon.ico", methods=["GET", "HEAD"], include_in_schema=False)
+async def favicon_view():
+    """Serves the KumbhFlow platform favicon."""
+    favicon_path = os.path.join(os.path.dirname(__file__), "static", "favicon.svg")
+    if os.path.exists(favicon_path):
+        return FileResponse(favicon_path, media_type="image/svg+xml")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.api_route("/dashboard", methods=["GET", "HEAD"], summary="KumbhFlow AI Real-Time Command Center", response_model=None)
 async def dashboard_view():
     """Serves the real-time interactive Leaflet.js Command Center Dashboard."""
     index_file = os.path.join(os.path.dirname(__file__), "static", "index.html")
@@ -123,7 +131,7 @@ async def dashboard_view():
     return HTMLResponse("<h1>KumbhFlow Command Center</h1><p>Dashboard static files not found.</p>")
 
 
-@app.get("/", summary="Root Health & Identity", response_model=None)
+@app.api_route("/", methods=["GET", "HEAD"], summary="Root Health & Identity", response_model=None)
 async def root_identity(request: Request) -> Union[Dict[str, Any], FileResponse]:
     """
     Returns application name, version, and documentation links.

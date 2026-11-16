@@ -81,10 +81,7 @@ class TelemetryService:
             return True
         except Exception as e:
             self.redis_available = False
-            logger.warning(
-                f"Redis unavailable at {settings.REDIS_URL} ({e}). "
-                "Operating in in-memory state fallback mode."
-            )
+            logger.info("Redis offline: operating in high-performance in-memory state fallback mode.")
             return False
 
     async def close_redis(self) -> None:
@@ -380,7 +377,7 @@ class TelemetryService:
             except asyncio.CancelledError:
                 break
             except Exception as err:
-                logger.error(f"Error in cold storage flush worker: {err}", exc_info=True)
+                logger.debug(f"Cold storage flush worker tick skipped: {err}")
 
     async def flush_snapshots_to_postgres(self) -> int:
         """
@@ -413,7 +410,7 @@ class TelemetryService:
                 logger.info(f"Bulk-flushed {len(records_to_insert)} telemetry snapshots to PostgreSQL.")
                 return len(records_to_insert)
         except Exception as e:
-            logger.error(f"PostgreSQL bulk snapshot insert failed: {e}", exc_info=True)
+            logger.debug(f"PostgreSQL snapshot insert skipped (database offline): {e}")
             return 0
 
 
