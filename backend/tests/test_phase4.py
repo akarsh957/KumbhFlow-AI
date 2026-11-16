@@ -44,6 +44,16 @@ def test_dashboard_and_static_assets(client):
     assert res_js.status_code == 200
     assert "KumbhFlow AI" in res_js.text
 
+    # 6. Local Leaflet assets
+    res_l_js = client.get("/static/vendor/leaflet/leaflet.js")
+    assert res_l_js.status_code == 200
+    res_l_css = client.get("/static/vendor/leaflet/leaflet.css")
+    assert res_l_css.status_code == 200
+
+    # 7. Favicon endpoint
+    res_fav = client.get("/favicon.ico")
+    assert res_fav.status_code == 200
+
 
 def test_spatial_geojson_endpoints_for_leaflet(client):
     """Verify Leaflet-ready GeoJSON features for zones and corridors."""

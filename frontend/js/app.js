@@ -47,6 +47,11 @@
 
   // --- Initialize Leaflet Tactical Map ---
   function initMap() {
+    if (typeof L === 'undefined') {
+      console.error('Leaflet library not loaded.');
+      return;
+    }
+
     state.map = L.map('leaflet-map', {
       center: SANGAM_COORDS,
       zoom: DEFAULT_ZOOM,
@@ -54,17 +59,40 @@
       attributionControl: false
     });
 
-    // Dark Matter basemap tiles
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+    // Dark Matter basemap tiles with fallback
+    const darkTileLayer = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
       maxZoom: 19,
       subdomains: 'abcd'
-    }).addTo(state.map);
+    });
+
+    darkTileLayer.on('tileerror', function () {
+      if (!state._osmFallbackAdded && state.map) {
+        state._osmFallbackAdded = true;
+        L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          maxZoom: 19
+        }).addTo(state.map);
+      }
+    });
+
+    darkTileLayer.addTo(state.map);
 
     // Layer Groups
     state.zonesLayer = L.layerGroup().addTo(state.map);
     state.corridorsLayer = L.layerGroup().addTo(state.map);
     state.pontoonsLayer = L.layerGroup().addTo(state.map);
     state.evacuationLayer = L.layerGroup().addTo(state.map);
+
+    // Ensure map tiles render within flexbox container
+    setTimeout(() => {
+      if (state.map) state.map.invalidateSize();
+    }, 150);
+    setTimeout(() => {
+      if (state.map) state.map.invalidateSize();
+    }, 500);
+
+    window.addEventListener('resize', () => {
+      if (state.map) state.map.invalidateSize();
+    });
   }
 
   // --- Load Spatial Graph (Zones & Corridors) ---
@@ -82,6 +110,12 @@
       if (cRes.ok) {
         const cGeoJson = await cRes.json();
         renderCorridors(cGeoJson);
+      }
+
+      // 3. Re-invalidate size and center on Sangam Confluence
+      if (state.map) {
+        state.map.invalidateSize();
+        state.map.setView(SANGAM_COORDS, DEFAULT_ZOOM);
       }
     } catch (err) {
       console.warn('Error loading spatial GeoJSON graph:', err);
