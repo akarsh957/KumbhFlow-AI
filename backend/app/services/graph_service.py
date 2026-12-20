@@ -1,4 +1,6 @@
 import logging
+import math
+import threading
 from typing import Dict, List, Optional, Any, Tuple
 import networkx as nx
 from shapely.geometry import shape
@@ -19,6 +21,7 @@ class KumbhGraphService:
     """
 
     def __init__(self) -> None:
+        self._lock = threading.RLock()
         self.graph: nx.DiGraph = nx.DiGraph()
         self.is_initialized: bool = False
         # Pre-seed graph topology on startup so simulator & routing work immediately
@@ -122,6 +125,7 @@ class KumbhGraphService:
                 "is_bidirectional": corridor.is_bidirectional,
                 "is_emergency_corridor": corridor.is_emergency_corridor,
                 "weight": corridor.length_meters,  # Default physical distance weight
+                "bottleneck_multiplier": 1.0,
             }
 
             # Forward Edge: source -> target
@@ -149,26 +153,29 @@ class KumbhGraphService:
     ) -> None:
         """
         Update the real-time crowd metrics of a node and penalize incoming edge weights
-        if the zone is approaching critical stampede thresholds.
+        if the zone is approaching critical stampede thresholds. Thread-safe.
         """
-        if zone_id not in self.graph:
-            logger.warning(f"Zone {zone_id} not found in in-memory graph.")
-            return
+        with self._lock:
+            if zone_id not in self.graph:
+                logger.warning(f"Zone {zone_id} not found in in-memory graph.")
+                return
 
-        node = self.graph.nodes[zone_id]
-        node["headcount"] = headcount
-        node["density_psm"] = density_psm
-        node["risk_status"] = risk_status.value if hasattr(risk_status, "value") else str(risk_status)
+            safe_density = density_psm if (math.isfinite(density_psm) and density_psm >= 0.0) else 0.0
+            node = self.graph.nodes[zone_id]
+            node["headcount"] = max(0, int(headcount))
+            node["density_psm"] = safe_density
+            node["risk_status"] = risk_status.value if hasattr(risk_status, "value") else str(risk_status)
 
-        # Dynamic Edge Weight Cost Function:
-        # Cost = length * (1 + (density / safe_capacity_density)^2)
-        # Heavily disincentivizes routing more pilgrims into congested zones.
-        density_penalty = max(1.0, (density_psm / 2.0) ** 2)
+            # Dynamic Edge Weight Cost Function:
+            # Cost = length * max(1.0, (density / 2.0)^2) * bottleneck_multiplier
+            density_penalty = max(1.0, (safe_density / 2.0) ** 2)
 
-        for u, v in self.graph.in_edges(zone_id):
-            base_length = self.graph[u][v].get("length_meters", 100.0)
-            bottleneck_mul = self.graph[u][v].get("bottleneck_multiplier", 1.0)
-            self.graph[u][v]["weight"] = base_length * density_penalty * bottleneck_mul
+            for u, v in self.graph.in_edges(zone_id):
+                edge = self.graph[u][v]
+                base_length = float(edge.get("length_meters", 100.0) or 100.0)
+                bottleneck_mul = max(1.0, float(edge.get("bottleneck_multiplier", 1.0) or 1.0))
+                new_weight = base_length * density_penalty * bottleneck_mul
+                edge["weight"] = new_weight if math.isfinite(new_weight) else base_length
 
     def update_node_and_edge_weights(
         self,
@@ -187,33 +194,53 @@ class KumbhGraphService:
     def apply_corridor_blockage(self, corridor_id: str, flow_factor: float) -> bool:
         """
         Adjusts the effective throughput capacity of a corridor (e.g., bridge blockage)
-        and scales its impedance weight.
+        and scales its impedance weight. Thread-safe.
         flow_factor = 0.1 means 90% reduction in throughput.
         """
+        safe_factor = flow_factor if (math.isfinite(flow_factor) and flow_factor > 0.0) else 0.05
         matched = False
-        for u, v, data in self.graph.edges(data=True):
-            if data.get("corridor_id") == corridor_id or data.get("corridor_id") == f"{corridor_id}_REV":
-                data["bottleneck_multiplier"] = 1.0 / max(0.05, flow_factor)
-                base_length = data.get("length_meters", 100.0)
-                # Recalculate weight immediately
-                target_density = self.graph.nodes[v].get("density_psm", 0.0)
-                density_penalty = max(1.0, (target_density / 2.0) ** 2)
-                data["weight"] = base_length * density_penalty * data["bottleneck_multiplier"]
-                matched = True
+        with self._lock:
+            for u, v, data in self.graph.edges(data=True):
+                if data.get("corridor_id") == corridor_id or data.get("corridor_id") == f"{corridor_id}_REV":
+                    mult = 1.0 / max(0.05, min(1.0, safe_factor))
+                    data["bottleneck_multiplier"] = mult
+                    base_length = float(data.get("length_meters", 100.0) or 100.0)
+                    target_density = float(self.graph.nodes[v].get("density_psm", 0.0) or 0.0)
+                    density_penalty = max(1.0, (target_density / 2.0) ** 2)
+                    new_weight = base_length * density_penalty * mult
+                    data["weight"] = new_weight if math.isfinite(new_weight) else base_length * mult
+                    matched = True
         return matched
 
+    def restore_all_corridors(self) -> None:
+        """Resets all corridor bottleneck multipliers back to 1.0 cleanly."""
+        with self._lock:
+            for u, v, data in self.graph.edges(data=True):
+                data["bottleneck_multiplier"] = 1.0
+                base_length = float(data.get("length_meters", 100.0) or 100.0)
+                target_density = float(self.graph.nodes[v].get("density_psm", 0.0) or 0.0)
+                density_penalty = max(1.0, (target_density / 2.0) ** 2)
+                data["weight"] = base_length * density_penalty
+
     def get_all_edge_weights(self) -> List[Dict[str, Any]]:
-        """Returns all graph edges with their current dynamic routing weights."""
+        """Returns all graph edges with their current dynamic routing weights (thread-safe)."""
         edges_data = []
-        for u, v, data in self.graph.edges(data=True):
-            edges_data.append({
-                "corridor_id": data.get("corridor_id"),
-                "source": u,
-                "target": v,
-                "length_meters": data.get("length_meters"),
-                "current_weight": round(data.get("weight", 0.0), 2),
-                "is_emergency": data.get("is_emergency_corridor", False),
-            })
+        with self._lock:
+            for u, v, data in self.graph.edges(data=True):
+                mult = float(data.get("bottleneck_multiplier", 1.0) or 1.0)
+                weight = float(data.get("weight", 0.0) or 0.0)
+                edges_data.append({
+                    "corridor_id": data.get("corridor_id"),
+                    "source": u,
+                    "target": v,
+                    "length_meters": float(data.get("length_meters", 100.0) or 100.0),
+                    "width_meters": float(data.get("width_meters", 12.0) or 12.0),
+                    "max_flow_per_min": int(data.get("max_flow_per_min", 1000) or 1000),
+                    "current_weight": round(weight, 2) if math.isfinite(weight) else 0.0,
+                    "bottleneck_multiplier": round(mult, 2) if math.isfinite(mult) else 1.0,
+                    "is_blocked": mult >= 5.0,
+                    "is_emergency": bool(data.get("is_emergency_corridor", False)),
+                })
         return edges_data
 
     def find_safest_evacuation_path(

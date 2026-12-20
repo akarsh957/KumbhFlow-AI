@@ -67,30 +67,46 @@ class TelemetryService:
             }
 
     async def connect_redis(self) -> bool:
-        """Initialize async Redis client with connection health check."""
+        """Initialize async Redis client with Upstash TLS compatibility and health check."""
         try:
-            self.redis_client = aioredis.from_url(
-                settings.REDIS_URL,
-                decode_responses=True,
-                socket_timeout=2.0,
-                socket_connect_timeout=2.0,
-            )
+            url = settings.REDIS_URL.strip()
+            kwargs: Dict[str, Any] = {
+                "decode_responses": True,
+                "socket_timeout": 2.0,
+                "socket_connect_timeout": 2.0,
+                "retry_on_timeout": True,
+                "health_check_interval": 30,
+            }
+            if url.startswith("rediss://"):
+                kwargs["ssl_cert_reqs"] = "none"
+
+            self.redis_client = aioredis.from_url(url, **kwargs)
             await self.redis_client.ping()
             self.redis_available = True
             logger.info("Connected to Redis for sub-second telemetry caching.")
             return True
         except Exception as e:
             self.redis_available = False
-            logger.info("Redis offline: operating in high-performance in-memory state fallback mode.")
+            self.redis_client = None
+            logger.info(f"Redis offline: operating in high-performance in-memory state fallback mode ({e}).")
             return False
 
     async def close_redis(self) -> None:
-        """Gracefully close Redis connections and background tasks."""
+        """Gracefully close Redis connections and background flush task."""
         self._is_running = False
         if self._flush_task and not self._flush_task.done():
             self._flush_task.cancel()
+            try:
+                await self._flush_task
+            except asyncio.CancelledError:
+                pass
+        self._flush_task = None
         if self.redis_client:
-            await self.redis_client.aclose()
+            try:
+                await self.redis_client.aclose()
+            except Exception:
+                pass
+            self.redis_client = None
             logger.info("Closed Redis connections.")
 
     async def warm_up_zone_metadata(self) -> None:
@@ -186,7 +202,7 @@ class TelemetryService:
                 risk_status=live_state.risk_status,
             )
 
-        # Execute Redis pipeline
+        # Execute Redis pipeline atomically with circuit-breaker on disconnect
         if redis_pipeline:
             try:
                 # Also publish to Pub/Sub
@@ -199,7 +215,8 @@ class TelemetryService:
                 redis_pipeline.publish(REDIS_CHANNEL, stream_payload)
                 await redis_pipeline.execute()
             except Exception as red_err:
-                logger.warning(f"Redis pipeline execution error: {red_err}")
+                logger.warning(f"Redis pipeline execution error (falling back to memory): {red_err}")
+                self.redis_available = False
 
         # 4. Broadcast to local SSE queues
         await self._broadcast_to_sse(computed_states)
@@ -233,9 +250,10 @@ class TelemetryService:
     # Server-Sent Events (SSE) Subscription
     # -------------------------------------------------------------------------
 
-    async def subscribe_sse(self) -> AsyncGenerator[Dict[str, Any], None]:
+    async def subscribe_sse(self, request: Optional[Any] = None) -> AsyncGenerator[Dict[str, Any], None]:
         """
         Yields real-time Server-Sent Events to connected frontend clients.
+        Checks client disconnect status and cleans up subscriber queues reliably.
         """
         queue: asyncio.Queue = asyncio.Queue(maxsize=50)
         self._sse_subscribers.add(queue)
@@ -249,11 +267,21 @@ class TelemetryService:
 
         try:
             while True:
-                event_data = await queue.get()
-                yield {
-                    "event": "tick",
-                    "data": json.dumps(event_data),
-                }
+                if request is not None:
+                    try:
+                        if await request.is_disconnected():
+                            break
+                    except Exception:
+                        break
+                try:
+                    event_data = await asyncio.wait_for(queue.get(), timeout=15.0)
+                    yield {
+                        "event": "tick",
+                        "data": json.dumps(event_data),
+                    }
+                except asyncio.TimeoutError:
+                    # Emit keep-alive comment ping so proxies/browsers keep SSE open
+                    yield {"comment": "keep-alive"}
         except asyncio.CancelledError:
             pass
         finally:
@@ -333,19 +361,22 @@ class TelemetryService:
 
         corridors = []
         for edge in graph_manager.get_all_edge_weights():
+            max_flow = int(edge.get("max_flow_per_min", 1000) or 1000)
+            mult = float(edge.get("bottleneck_multiplier", 1.0) or 1.0)
+            effective_flow = int(max(0.0, max_flow / max(1.0, mult)))
             corridors.append(
                 LiveCorridorState(
                     corridor_id=edge.get("corridor_id") or "CORR_UNKNOWN",
                     name=edge.get("corridor_id") or "Pathway",
                     source_zone_id=edge.get("source", ""),
                     target_zone_id=edge.get("target", ""),
-                    length_meters=edge.get("length_meters", 100.0),
-                    width_meters=12.0,
-                    max_flow_per_min=1000,
-                    current_flow_per_min=int(edge.get("current_weight", 100.0)),
-                    current_weight=edge.get("current_weight", 100.0),
-                    is_emergency=edge.get("is_emergency", False),
-                    is_blocked="bottleneck" in edge,
+                    length_meters=float(edge.get("length_meters", 100.0) or 100.0),
+                    width_meters=float(edge.get("width_meters", 12.0) or 12.0),
+                    max_flow_per_min=max_flow,
+                    current_flow_per_min=effective_flow,
+                    current_weight=float(edge.get("current_weight", 100.0) or 100.0),
+                    is_emergency=bool(edge.get("is_emergency", False)),
+                    is_blocked=bool(edge.get("is_blocked", False) or mult >= 5.0),
                 )
             )
 
@@ -363,7 +394,9 @@ class TelemetryService:
     # -------------------------------------------------------------------------
 
     async def start_background_flush(self, interval_seconds: int = 60) -> None:
-        """Starts the periodic background PostgreSQL flush loop."""
+        """Starts the periodic background PostgreSQL flush loop (idempotent)."""
+        if self._is_running and self._flush_task and not self._flush_task.done():
+            return
         self._is_running = True
         self._flush_task = asyncio.create_task(self._periodic_flush_worker(interval_seconds))
         logger.info(f"Periodic PostgreSQL cold storage flush worker started (interval={interval_seconds}s).")
@@ -382,8 +415,7 @@ class TelemetryService:
     async def flush_snapshots_to_postgres(self) -> int:
         """
         Reads current states of all zones from Redis/memory and performs
-        a single bulk INSERT into PostgreSQL `telemetry_snapshots`.
-        Avoids connection pool exhaustion on serverless Postgres tiers.
+        a single bulk INSERT into PostgreSQL `telemetry_snapshots` with safe rollback.
         """
         live_states = await self.get_live_states()
         if not live_states:
@@ -405,10 +437,14 @@ class TelemetryService:
 
         try:
             async with AsyncSessionLocal() as session:
-                session.add_all(records_to_insert)
-                await session.commit()
-                logger.info(f"Bulk-flushed {len(records_to_insert)} telemetry snapshots to PostgreSQL.")
-                return len(records_to_insert)
+                try:
+                    session.add_all(records_to_insert)
+                    await session.commit()
+                    logger.info(f"Bulk-flushed {len(records_to_insert)} telemetry snapshots to PostgreSQL.")
+                    return len(records_to_insert)
+                except Exception:
+                    await session.rollback()
+                    raise
         except Exception as e:
             logger.debug(f"PostgreSQL snapshot insert skipped (database offline): {e}")
             return 0

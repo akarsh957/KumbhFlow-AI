@@ -40,6 +40,8 @@ class KumbhCrowdSimulator:
 
         # Corridor blockage tracking: {corridor_id: flow_factor}
         self.blocked_corridors: Dict[str, float] = {}
+        # Smoothed external inflow state (mean-reverting drift for smooth transitions)
+        self._current_ext_inflow: float = 750.0
 
         self._init_headcounts()
 
@@ -59,28 +61,33 @@ class KumbhCrowdSimulator:
         Normal free-flow: ~1.3 m/s.
         Approaching crush threshold (4.0 p/m^2): decays toward ~0.2 m/s.
         """
-        # Exponential velocity decay model
-        speed = 1.35 * math.exp(-0.45 * density)
-        return max(0.18, min(1.4, speed))
+        safe_d = density if (math.isfinite(density) and density >= 0.0) else 0.0
+        speed = 1.35 * math.exp(-0.45 * min(safe_d, 10.0))
+        return max(0.18, min(1.4, round(speed, 3)))
 
     # -------------------------------------------------------------------------
     # Scenario Parameter Drivers
     # -------------------------------------------------------------------------
 
     def _get_external_inflow(self) -> float:
-        """Returns pilgrims entering via TRANSIT_PRAYAGRAJ_JN per minute."""
+        """Returns smoothed pilgrims entering via TRANSIT_PRAYAGRAJ_JN per minute."""
         if self.scenario == SimulationScenario.NORMAL_FLOW:
-            return random.uniform(600.0, 900.0)
+            target = 750.0 + random.uniform(-45.0, 45.0)
         elif self.scenario == SimulationScenario.SHAHI_SNAN_SURGE:
-            # 3.5x influx spike during Shahi Snan
-            return random.uniform(2800.0, 3600.0)
+            # 3.5x influx spike during Shahi Snan (smooth ramp)
+            target = 3200.0 + random.uniform(-120.0, 120.0)
         elif self.scenario == SimulationScenario.PONTOON_BRIDGE_BLOCKAGE:
             # Steady influx continues while bridge is blocked downstream
-            return random.uniform(1200.0, 1600.0)
+            target = 1400.0 + random.uniform(-60.0, 60.0)
         elif self.scenario == SimulationScenario.EMERGENCY_EVACUATION:
             # External inflow halted completely
-            return 0.0
-        return 700.0
+            target = 0.0
+        else:
+            target = 700.0
+
+        # Exponential smoothing so inflow ramps smoothly instead of jumping
+        self._current_ext_inflow = 0.78 * self._current_ext_inflow + 0.22 * target
+        return max(0.0, self._current_ext_inflow)
 
     def _get_routing_split(self, source_zone: str, target_zone: str) -> float:
         """
@@ -161,11 +168,12 @@ class KumbhCrowdSimulator:
                 # Prevent over-draining source
                 transfer_count = min(source_count * 0.4, transfer_count)
 
-                new_headcounts[u] = max(0.0, new_headcounts[u] - transfer_count)
-                new_headcounts[v] += transfer_count
+                new_headcounts[u] = max(0.0, new_headcounts.get(u, 0.0) - transfer_count)
+                new_headcounts[v] = new_headcounts.get(v, 0.0) + transfer_count
 
-                step_outflows[u] += (transfer_count / dt_minutes)
-                step_inflows[v] += (transfer_count / dt_minutes)
+                step_outflows[u] = step_outflows.get(u, 0.0) + (transfer_count / dt_minutes)
+                step_inflows[v] = step_inflows.get(v, 0.0) + (transfer_count / dt_minutes)
+
 
         # 3. Ritual Bathing Egress / Dispersal at Ghats
         ghat_drain_rates = {
@@ -184,8 +192,8 @@ class KumbhCrowdSimulator:
         self.headcounts = new_headcounts
         for zid in self.headcounts:
             # Smooth rolling average flow rates
-            self.flows[zid]["inflow"] = round(0.7 * self.flows[zid].get("inflow", 0.0) + 0.3 * step_inflows[zid], 1)
-            self.flows[zid]["outflow"] = round(0.7 * self.flows[zid].get("outflow", 0.0) + 0.3 * step_outflows[zid], 1)
+            self.flows[zid]["inflow"] = round(0.82 * self.flows[zid].get("inflow", 0.0) + 0.18 * step_inflows[zid], 1)
+            self.flows[zid]["outflow"] = round(0.82 * self.flows[zid].get("outflow", 0.0) + 0.18 * step_outflows[zid], 1)
 
         self.total_ticks += 1
 
@@ -195,17 +203,21 @@ class KumbhCrowdSimulator:
 
         for z in KUMBH_ZONES_SEED:
             zid = z["id"]
-            area = z["area_sq_meters"]
-            count = int(self.headcounts.get(zid, 1000))
-            density = count / max(1.0, area)
+            raw_area = float(z.get("area_sq_meters", 10000.0) or 10000.0)
+            area = raw_area if (math.isfinite(raw_area) and raw_area > 0.0) else 10000.0
+            raw_count = float(self.headcounts.get(zid, 1000.0))
+            if not math.isfinite(raw_count):
+                raw_count = area * 0.85
+            count = max(0, int(raw_count))
+            density = count / area
             speed = self._calculate_walking_speed(density)
 
             payloads.append(
                 ZoneTelemetryPayload(
                     zone_id=zid,
                     headcount=count,
-                    inflow_per_min=int(self.flows[zid]["inflow"]),
-                    outflow_per_min=int(self.flows[zid]["outflow"]),
+                    inflow_per_min=max(0, int(self.flows[zid]["inflow"])),
+                    outflow_per_min=max(0, int(self.flows[zid]["outflow"])),
                     avg_walking_speed_mps=speed,
                     source_sensor_type=SensorSourceType.SIMULATOR,
                     timestamp=now,
@@ -219,38 +231,55 @@ class KumbhCrowdSimulator:
     # -------------------------------------------------------------------------
 
     async def start(self) -> None:
-        """Start the background 3-second simulation loop."""
-        if self.is_running:
+        """Start the background simulation loop safely (prevents duplicate tasks)."""
+        if self.is_running and self._task and not self._task.done():
             return
+        if self._task and not self._task.done():
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
         self.is_running = True
         self._task = asyncio.create_task(self._simulation_loop())
         logger.info(f"KumbhCrowdSimulator started (tick_interval={self.tick_interval_sec}s, mode={self.scenario.value}).")
 
     async def pause(self) -> None:
-        """Pause the background simulation loop."""
+        """Pause the background simulation loop and await clean task cancellation."""
         self.is_running = False
         if self._task and not self._task.done():
             self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+        self._task = None
         logger.info("KumbhCrowdSimulator paused.")
 
     async def resume(self) -> None:
         """Resume running the simulator."""
-        if not self.is_running:
+        if not self.is_running or not self._task or self._task.done():
             await self.start()
 
     def reset(self) -> None:
-        """Reset headcounts and scenarios back to default safe baseline."""
+        """Reset headcounts, inflow drift, corridor blockages, and scenarios to baseline."""
         self.scenario = SimulationScenario.NORMAL_FLOW
         self.blocked_corridors.clear()
         self.total_ticks = 0
+        self._current_ext_inflow = 750.0
+        graph_manager.restore_all_corridors()
         self._init_headcounts()
         telemetry_service.active_scenario = SimulationScenario.NORMAL_FLOW
         logger.info("KumbhCrowdSimulator reset to initial state.")
 
     def set_scenario(self, scenario: SimulationScenario) -> None:
-        """Switch simulation scenario dynamically at runtime."""
+        """Switch simulation scenario dynamically at runtime without leaking prior blockages."""
         self.scenario = scenario
         telemetry_service.active_scenario = scenario
+
+        # Always restore prior corridor blockages before applying the new scenario
+        self.blocked_corridors.clear()
+        graph_manager.restore_all_corridors()
 
         if scenario == SimulationScenario.PONTOON_BRIDGE_BLOCKAGE:
             # Drop Pontoon Bridge 2 capacity by 90%
@@ -259,11 +288,6 @@ class KumbhCrowdSimulator:
             graph_manager.apply_corridor_blockage("CORR_SANGAM_TO_PONTOON_2", 0.10)
             graph_manager.apply_corridor_blockage("CORR_PONTOON_2_TO_ARAIL", 0.10)
             logger.warning("PONTOON_BRIDGE_BLOCKAGE active: Pontoon Bridge 2 throughput reduced by 90%!")
-        else:
-            # Restore normal corridor flows
-            self.blocked_corridors.clear()
-            graph_manager.apply_corridor_blockage("CORR_SANGAM_TO_PONTOON_2", 1.0)
-            graph_manager.apply_corridor_blockage("CORR_PONTOON_2_TO_ARAIL", 1.0)
 
         logger.info(f"KumbhCrowdSimulator switched to scenario: {scenario.value}")
 
@@ -305,5 +329,5 @@ class KumbhCrowdSimulator:
                 await asyncio.sleep(self.tick_interval_sec)
 
 
-# Global singleton instance
-crowd_simulator = KumbhCrowdSimulator(tick_interval_sec=3.0)
+# Global singleton instance (1.5s ticks for smooth real-time updates)
+crowd_simulator = KumbhCrowdSimulator(tick_interval_sec=1.5)

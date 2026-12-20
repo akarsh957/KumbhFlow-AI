@@ -181,12 +181,6 @@ async def get_safest_evacuation_route(
             detail=f"No viable path found between '{source_id}' and '{target_id}'",
         )
     return path_data
-    if not path_data:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No viable path found between '{source_id}' and '{target_id}'",
-        )
-    return path_data
 
 
 @router.post(

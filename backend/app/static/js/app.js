@@ -45,6 +45,10 @@
     return COLOR_RED;
   }
 
+  // Ensure Leaflet global works whether exported as window.L or window.leaflet
+  const L = window.L || window.leaflet;
+  if (L && !window.L) window.L = L;
+
   // --- Initialize Leaflet Tactical Map ---
   function initMap() {
     if (typeof L === 'undefined') {
@@ -59,11 +63,12 @@
       attributionControl: false
     });
 
-    // Dark Matter basemap tiles with fallback
-    const darkTileLayer = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-      maxZoom: 19,
-      subdomains: 'abcd'
+    // High-Contrast Dark Operations Basemap (Esri World Dark Gray Canvas - No API Key Required)
+    const darkTileLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 16,
+      attribution: 'Esri, HERE, Garmin, OpenStreetMap'
     });
+
 
     darkTileLayer.on('tileerror', function () {
       if (!state._osmFallbackAdded && state.map) {
@@ -270,8 +275,9 @@
 
   // --- Handle Telemetry Tick Updates ---
   function handleTelemetryTick(data) {
-    const zones = data.zones || [];
-    const corridors = data.corridors || [];
+    const rawZones = data.zones || [];
+    const zones = Array.isArray(rawZones) ? rawZones : Object.values(rawZones);
+    const corridors = Array.isArray(data.corridors) ? data.corridors : [];
     const activeScenario = data.active_scenario || state.activeScenario;
 
     // 1. Update Scenario Badge
@@ -340,10 +346,20 @@
 
       const cObj = state.corridorsData[c.corridor_id];
       if (cObj && cObj.layer) {
-        if (mult >= 2.0) {
-          cObj.layer.setStyle({ color: COLOR_RED, weight: 5 });
+        const props = cObj.feature && cObj.feature.properties ? cObj.feature.properties : {};
+        const isPontoon = (props.id || '').includes('PONTOON') || (props.name || '').includes('Pontoon');
+        const isEmergency = Boolean(props.is_emergency_corridor);
+        const baseWeight = isPontoon ? 4 : Math.max(2, Math.min(8, (props.width_meters || 12) / 3.0));
+        const baseColor = isPontoon ? COLOR_PURPLE : (isEmergency ? COLOR_YELLOW : '#38bdf8');
+
+        if (c.is_blocked || mult >= 5.0) {
+          cObj.layer.setStyle({ color: COLOR_RED, weight: 5, dashArray: '5, 6' });
+        } else if (mult >= 2.0) {
+          cObj.layer.setStyle({ color: COLOR_RED, weight: 4.5, dashArray: null });
         } else if (mult >= 1.5) {
-          cObj.layer.setStyle({ color: COLOR_ORANGE, weight: 4 });
+          cObj.layer.setStyle({ color: COLOR_ORANGE, weight: 4, dashArray: null });
+        } else {
+          cObj.layer.setStyle({ color: baseColor, weight: baseWeight, dashArray: isEmergency ? '5, 5' : null });
         }
       }
     });
@@ -483,14 +499,14 @@
     }
 
     let html = `
-      <table style="width:100%; border-collapse:collapse; font-size:0.75rem;">
+      <table style="width:100%; border-collapse:collapse; font-size:0.72rem; table-layout:fixed;">
         <thead>
-          <tr style="border-bottom:1px solid #334155; color:#94a3b8; text-align:left;">
-            <th style="padding:4px 0;">Sector</th>
-            <th>Now</th>
-            <th>T+5</th>
-            <th>T+15</th>
-            <th>Risk</th>
+          <tr style="border-bottom:1px solid #334155; color:#94a3b8;">
+            <th style="padding:5px 6px 5px 0; text-align:left; width:46%;">Sector</th>
+            <th style="padding:5px 4px; text-align:right; width:13%;">Now</th>
+            <th style="padding:5px 4px; text-align:right; width:13%;">T+5</th>
+            <th style="padding:5px 4px; text-align:right; width:14%;">T+15</th>
+            <th style="padding:5px 0 5px 4px; text-align:right; width:14%;">Risk</th>
           </tr>
         </thead>
         <tbody>
@@ -504,14 +520,15 @@
       const t15 = t15Obj ? t15Obj.predicted_density_psm.toFixed(2) : '--';
       const prob = t15Obj ? Math.round(t15Obj.stampede_probability * 100) : (f.stampede_probability ? Math.round(f.stampede_probability * 100) : 0);
       const probColor = prob > 50 ? COLOR_RED : (prob > 25 ? COLOR_YELLOW : COLOR_GREEN);
+      const shortName = (f.name || f.zone_id).replace('GHAT_', '').replace('HOLDING_', '');
 
       html += `
         <tr style="border-bottom:1px dashed #1e293b;">
-          <td style="padding:5px 0; font-weight:600; color:#f8fafc;">${(f.name || f.zone_id).replace('GHAT_', '').replace('HOLDING_', '')}</td>
-          <td style="font-family:var(--font-mono);">${nowD}</td>
-          <td style="font-family:var(--font-mono); color:#38bdf8;">${t5}</td>
-          <td style="font-family:var(--font-mono); color:${probColor};">${t15}</td>
-          <td style="font-weight:700; color:${probColor};">${prob}%</td>
+          <td style="padding:6px 6px 6px 0; font-weight:600; color:#f8fafc; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${shortName}">${shortName}</td>
+          <td style="padding:6px 4px; text-align:right; font-family:var(--font-mono); color:#cbd5e1;">${nowD}</td>
+          <td style="padding:6px 4px; text-align:right; font-family:var(--font-mono); color:#38bdf8;">${t5}</td>
+          <td style="padding:6px 4px; text-align:right; font-family:var(--font-mono); color:${probColor};">${t15}</td>
+          <td style="padding:6px 0 6px 4px; text-align:right; font-weight:700; font-family:var(--font-mono); color:${probColor};">${prob}%</td>
         </tr>
       `;
     });

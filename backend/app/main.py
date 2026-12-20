@@ -104,6 +104,17 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def disable_static_code_cache(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path in ("/", "/dashboard") or path.startswith("/static/js/") or path.startswith("/static/css/"):
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
+
 # Mount Static Assets Directory for Leaflet.js Frontend
 static_dir = os.path.join(os.path.dirname(__file__), "static")
 if os.path.isdir(static_dir):
@@ -164,31 +175,46 @@ async def root_identity(request: Request) -> Union[Dict[str, Any], FileResponse]
             "simulator_status": f"{settings.API_V1_PREFIX}/telemetry/simulator/status",
             "prediction_forecast": f"{settings.API_V1_PREFIX}/prediction/forecast",
             "prediction_alerts": f"{settings.API_V1_PREFIX}/prediction/alerts",
+            "predict_zones": f"{settings.API_V1_PREFIX}/predict/zones",
             "routing_evacuate": f"{settings.API_V1_PREFIX}/routing/evacuate",
             "routing_prescriptions": f"{settings.API_V1_PREFIX}/routing/prescriptions",
+            "route_calculate": f"{settings.API_V1_PREFIX}/route/calculate",
+            "incidents_active": f"{settings.API_V1_PREFIX}/incidents/active",
         },
+
     }
 
 
-@app.get("/health", summary="System Health & PostGIS Check")
+@app.get("/health", summary="System Health, Redis & PostGIS Check")
+@app.get("/api/v1/health", summary="API v1 System Health, Redis & PostGIS Check", tags=["Health"])
 async def health_check() -> JSONResponse:
     """
-    Comprehensive health check verifying PostgreSQL connection, PostGIS spatial extension,
-    and NetworkX graph state.
+    Comprehensive health check verifying PostgreSQL/PostGIS, Redis cache mode,
+    simulator status, and NetworkX graph readiness.
     """
     db_health = await check_database_health()
     graph_summary = graph_service.get_summary()
 
-    is_overall_healthy = db_health["database_connected"] and db_health["postgis_enabled"]
-
-    status_code = (
-        status.HTTP_200_OK if is_overall_healthy else status.HTTP_503_SERVICE_UNAVAILABLE
-    )
+    is_db_healthy = bool(db_health.get("database_connected") and db_health.get("postgis_enabled"))
+    is_graph_ready = graph_summary.get("status") == "ready"
+    overall_status = "healthy" if (is_db_healthy and telemetry_service.redis_available) else "degraded"
 
     payload = {
-        "status": "healthy" if is_overall_healthy else "degraded",
+        "status": overall_status,
+        "mode": "production" if is_db_healthy else "standalone",
         "database": db_health,
+        "redis": {
+            "connected": telemetry_service.redis_available,
+            "mode": "redis" if telemetry_service.redis_available else "in_memory_fallback",
+        },
+        "simulator": {
+            "running": crowd_simulator.is_running,
+            "scenario": crowd_simulator.scenario.value,
+            "tick_interval_sec": crowd_simulator.tick_interval_sec,
+        },
         "spatial_graph": graph_summary,
     }
 
+    # Return 200 when graph & standalone simulation are operational, 503 only if graph uninitialized
+    status_code = status.HTTP_200_OK if is_graph_ready else status.HTTP_503_SERVICE_UNAVAILABLE
     return JSONResponse(status_code=status_code, content=payload)

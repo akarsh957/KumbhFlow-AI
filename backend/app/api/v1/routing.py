@@ -6,8 +6,15 @@ from app.schemas.routing import (
     EvacuationRoutingRequest,
     EvacuationRoutingResponse,
     PrescriptionsResponse,
+    RouteCalculateRequest,
+    RouteCalculateResponse,
+    Zones15mForecastResponse,
+    ActiveIncidentsResponse,
 )
 from app.services.routing_engine import routing_engine
+from app.services.router import kumbh_router
+from app.services.ml_forecaster import ml_forecaster
+
 
 logger = logging.getLogger("kumbhflow.api.routing")
 router = APIRouter()
@@ -98,3 +105,75 @@ async def get_tactical_prescriptions() -> PrescriptionsResponse:
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Prescription generation error: {str(exc)}",
         )
+
+
+@router.post(
+    "/calculate",
+    response_model=RouteCalculateResponse,
+    summary="Compute dynamic A* route with congestion penalty (Pilgrim or Emergency)",
+    description=(
+        "Accepts source_id, destination_id, and mode ('PILGRIM' or 'EMERGENCY'). "
+        "Returns ordered node sequence, total travel time, turn-by-turn guidance, and Leaflet polyline."
+    ),
+)
+@router.post(
+    "/route/calculate",
+    response_model=RouteCalculateResponse,
+    include_in_schema=False,
+)
+async def calculate_dynamic_route(
+    request: RouteCalculateRequest,
+) -> RouteCalculateResponse:
+    """Calculates congestion-penalized pilgrim or emergency routes."""
+    try:
+        return kumbh_router.calculate_route(request)
+    except ValueError as val_err:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(val_err),
+        )
+    except Exception as exc:
+        logger.error(f"Dynamic route calculation error: {exc}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Routing error: {str(exc)}",
+        )
+
+
+@router.get(
+    "/predict/zones",
+    response_model=Zones15mForecastResponse,
+    summary="Get 15-minute predictive crowd density forecasts for all zones",
+    description="Returns current densities alongside 15-minute ML forecasts and risk classifications (GREEN, AMBER, RED).",
+)
+async def get_zone_density_forecasts(
+    shahi_snan_multiplier: float = Query(1.0, ge=1.0, le=3.0, description="Crowd influx multiplier for Shahi Snan events"),
+) -> Zones15mForecastResponse:
+    """Calculates T+15 minute crowd forecasts across all sectors."""
+    try:
+        return await ml_forecaster.get_15m_forecast_all_zones(shahi_snan_multiplier=shahi_snan_multiplier)
+    except Exception as exc:
+        logger.error(f"Error computing 15-minute zone forecasts: {exc}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Forecasting error: {str(exc)}",
+        )
+
+
+@router.get(
+    "/incidents/active",
+    response_model=ActiveIncidentsResponse,
+    summary="Get active crowd threshold breaches & automated operational playbooks",
+    description="Returns all currently open critical warnings (predicted density >= 4.0 p/m^2) and tactical interventions.",
+)
+async def get_active_stampede_incidents() -> ActiveIncidentsResponse:
+    """Returns all active incidents and field playbooks."""
+    try:
+        return ml_forecaster.get_active_incidents()
+    except Exception as exc:
+        logger.error(f"Error fetching active incidents: {exc}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Incident retrieval error: {str(exc)}",
+        )
+

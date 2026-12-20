@@ -1,6 +1,8 @@
 import pytest
+import math
 from datetime import datetime
 from starlette.testclient import TestClient
+
 
 from app.main import app
 from app.models.spatial import RiskStatus, ZoneType
@@ -235,3 +237,204 @@ def test_fastapi_prediction_and_routing_endpoints():
         rx_data = res_rx.json()
         assert "prescriptions" in rx_data
         assert "critical_interventions" in rx_data
+
+
+def test_kumbh_crowd_forecaster_features_and_prediction():
+    """Verify KumbhCrowdForecaster feature extraction, 15m regression prediction, and watchdog."""
+    from app.services.ml_forecaster import KumbhCrowdForecaster
+
+    forecaster = KumbhCrowdForecaster()
+    assert forecaster.is_trained is True
+    assert forecaster.model is not None
+
+    sample_state = ZoneLiveState(
+        zone_id="INT_KALI_SADAK_CHOWK",
+        name="Kali Sadak Funnel Choke-Point Intersection",
+        zone_type=ZoneType.INTERSECTION,
+        headcount=12000,
+        safe_capacity=8400,
+        critical_capacity=16800,
+        density_psm=2.85,
+        capacity_utilization_pct=142.8,
+        risk_status=RiskStatus.AMBER,
+        inflow_per_min=1100,
+        outflow_per_min=700,
+        net_flow_rate=400,
+        avg_walking_speed_mps=0.45,
+        last_updated=datetime.utcnow(),
+    )
+
+    history = [
+        {"density_psm": 2.85, "inflow_rate": 1100, "outflow_rate": 700},
+        {"density_psm": 2.60, "inflow_rate": 1050, "outflow_rate": 720},
+        {"density_psm": 2.30, "inflow_rate": 1000, "outflow_rate": 750},
+    ]
+
+    # 1. Feature extraction verification
+    feats = forecaster.extract_features(
+        zone_id="INT_KALI_SADAK_CHOWK",
+        live_state=sample_state,
+        history=history,
+        shahi_snan_multiplier=1.8,
+    )
+    assert len(feats) == 14
+    assert pytest.approx(float(feats[0]), 0.01) == 2.85  # current_density
+    assert pytest.approx(float(feats[1]), 0.01) == 2.85  # lag 1
+    assert pytest.approx(float(feats[2]), 0.01) == 2.60  # lag 2
+    assert pytest.approx(float(feats[3]), 0.01) == 2.30  # lag 3
+    assert pytest.approx(float(feats[12]), 0.01) == 1.8  # shahi_snan_multiplier
+
+
+    # 2. 15-minute prediction
+    item = forecaster.predict_zone_15m(
+        zone_id="INT_KALI_SADAK_CHOWK",
+        live_state=sample_state,
+        history=history,
+        shahi_snan_multiplier=1.8,
+    )
+    assert item.zone_id == "INT_KALI_SADAK_CHOWK"
+    assert item.current_density_psm == 2.85
+    assert item.predicted_density_15m_psm > item.current_density_psm
+    assert item.predicted_risk_status in [RiskStatus.AMBER, RiskStatus.RED]
+    assert item.density_trend in ["RISING", "STABLE"]
+    assert 0.0 <= item.confidence <= 1.0
+
+
+@pytest.mark.asyncio
+async def test_kumbh_crowd_forecaster_threshold_watchdog():
+    """Verify watchdog triggers automated CRITICAL_WARNING and playbooks at density >= 4.0."""
+    from app.services.ml_forecaster import KumbhCrowdForecaster
+    from app.schemas.routing import Zone15mForecastItem
+
+    forecaster = KumbhCrowdForecaster()
+
+    critical_item = Zone15mForecastItem(
+        zone_id="GHAT_SANGAM_NOSE",
+        name="Triveni Sangam Nose",
+        current_density_psm=4.2,
+        predicted_density_15m_psm=4.8,
+        current_risk_status=RiskStatus.RED,
+        predicted_risk_status=RiskStatus.RED,
+        density_trend="RISING",
+        confidence=0.95,
+        density_momentum=0.08,
+    )
+
+    incidents = await forecaster.evaluate_watchdog([critical_item])
+    assert len(incidents) == 1
+    inc = incidents[0]
+    assert inc.zone_id == "GHAT_SANGAM_NOSE"
+    assert inc.severity == "CRITICAL_WARNING"
+    assert len(inc.playbooks) >= 3
+    assert any("GATE_RESTRICTION" in p for p in inc.playbooks)
+
+    # Check active incidents registry
+    active_resp = forecaster.get_active_incidents()
+    assert active_resp.active_incident_count >= 1
+    assert any(i.zone_id == "GHAT_SANGAM_NOSE" for i in active_resp.incidents)
+
+
+def test_kumbh_router_dynamic_weights_and_hard_locks():
+    """Verify dynamic congestion penalty exponent and hard-lock barriers."""
+    from app.services.router import KumbhRouter
+
+    router = KumbhRouter()
+    edge_dummy = {"length_meters": 1000.0, "is_emergency_corridor": False}
+
+    # Under low density (1.0 p/m^2), weight is close to base travel time (800 seconds)
+    graph_manager.graph.nodes["INT_KALI_SADAK_CHOWK"]["density_psm"] = 1.0
+    w_calm = router.compute_dynamic_weight("HOLDING_PARADE_GROUND", "INT_KALI_SADAK_CHOWK", edge_dummy, mode="PILGRIM")
+    assert 800.0 <= w_calm < 900.0
+
+    # Under near-critical density (3.5 p/m^2), penalty increases substantially
+    graph_manager.graph.nodes["INT_KALI_SADAK_CHOWK"]["density_psm"] = 3.5
+    w_congested = router.compute_dynamic_weight("HOLDING_PARADE_GROUND", "INT_KALI_SADAK_CHOWK", edge_dummy, mode="PILGRIM")
+    assert w_congested > w_calm * 2.0
+
+    # Under critical stampede density (4.2 p/m^2), hard-lock sets weight to infinity for pilgrims
+    graph_manager.graph.nodes["INT_KALI_SADAK_CHOWK"]["density_psm"] = 4.2
+    w_locked = router.compute_dynamic_weight("HOLDING_PARADE_GROUND", "INT_KALI_SADAK_CHOWK", edge_dummy, mode="PILGRIM")
+    assert w_locked == float("inf")
+
+    # In EMERGENCY mode, hard-lock is bypassed for priority clearance
+    w_emerg = router.compute_dynamic_weight("HOLDING_PARADE_GROUND", "INT_KALI_SADAK_CHOWK", edge_dummy, mode="EMERGENCY")
+    assert math.isfinite(w_emerg)
+
+    # Reset density
+    graph_manager.graph.nodes["INT_KALI_SADAK_CHOWK"]["density_psm"] = 0.85
+
+
+def test_kumbh_router_pilgrim_and_emergency_routes():
+    """Verify calculation of pilgrim routes and emergency corridors with gate checklist."""
+    from app.services.router import KumbhRouter
+
+    router = KumbhRouter()
+
+    # 1. Pilgrim Route from Prayagraj Junction to Sangam Nose
+    p_route = router.get_pilgrim_route("TRANSIT_PRAYAGRAJ_JN", "GHAT_SANGAM_NOSE")
+    assert p_route.mode == "PILGRIM"
+    assert p_route.ordered_nodes[0] == "TRANSIT_PRAYAGRAJ_JN"
+    assert p_route.ordered_nodes[-1] == "GHAT_SANGAM_NOSE"
+    assert p_route.total_distance_meters > 0.0
+    assert p_route.total_estimated_travel_time_seconds > 0.0
+    assert len(p_route.leaflet_polyline) > 0
+    assert len(p_route.turn_by_turn_instructions) > 0
+
+    # 2. Emergency Route from Hospital to Sangam Nose with Gate-Opening Checklist
+    e_route = router.get_emergency_corridor("GHAT_SANGAM_NOSE")
+    assert e_route.mode == "EMERGENCY"
+    assert e_route.destination_id == "GHAT_SANGAM_NOSE"
+    assert e_route.gate_checklist is not None
+    assert len(e_route.gate_checklist) >= 3
+    assert e_route.gate_checklist[0].action == "OPEN_BARRIER_IMMEDIATE"
+
+
+def test_new_phase3_api_endpoints():
+    """Verify REST endpoints for /predict/zones, /route/calculate, and /incidents/active."""
+    with TestClient(app) as client:
+        # 1. GET /api/v1/predict/zones
+        res_pred = client.get("/api/v1/predict/zones")
+        assert res_pred.status_code == 200
+        data_pred = res_pred.json()
+        assert "total_zones" in data_pred
+        assert "zones" in data_pred
+        assert len(data_pred["zones"]) == 12
+
+        # 2. POST /api/v1/route/calculate (PILGRIM mode)
+        res_route = client.post(
+            "/api/v1/route/calculate",
+            json={
+                "source_id": "TRANSIT_PRAYAGRAJ_JN",
+                "destination_id": "GHAT_SANGAM_NOSE",
+                "mode": "PILGRIM",
+            },
+        )
+        assert res_route.status_code == 200
+        data_route = res_route.json()
+        assert data_route["mode"] == "PILGRIM"
+        assert data_route["source_id"] == "TRANSIT_PRAYAGRAJ_JN"
+        assert "ordered_nodes" in data_route
+        assert "leaflet_polyline" in data_route
+        assert "total_distance_meters" in data_route
+
+        # 3. POST /api/v1/route/calculate (EMERGENCY mode)
+        res_emerg = client.post(
+            "/api/v1/route/calculate",
+            json={
+                "source_id": "MED_CENTRAL_HOSPITAL",
+                "destination_id": "GHAT_SANGAM_NOSE",
+                "mode": "EMERGENCY",
+            },
+        )
+        assert res_emerg.status_code == 200
+        data_emerg = res_emerg.json()
+        assert data_emerg["mode"] == "EMERGENCY"
+        assert data_emerg["gate_checklist"] is not None
+
+        # 4. GET /api/v1/incidents/active
+        res_inc = client.get("/api/v1/incidents/active")
+        assert res_inc.status_code == 200
+        data_inc = res_inc.json()
+        assert "active_incident_count" in data_inc
+        assert "incidents" in data_inc
+

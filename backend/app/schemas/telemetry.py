@@ -1,7 +1,8 @@
 import enum
+import math
 from datetime import datetime
 from typing import List, Optional, Literal, Dict, Any
-from pydantic import BaseModel, Field, ConfigDict, field_validator
+from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
 
 from app.models.spatial import ZoneType, RiskStatus
 
@@ -111,11 +112,25 @@ class ZoneLiveState(BaseModel):
     ) -> "ZoneLiveState":
         """
         Pure calculation factory computing crowd density, risk classification,
-        and time-to-critical stampede threshold.
+        and time-to-critical stampede threshold with strict finite-math guards.
         """
-        density = round(payload.headcount / max(1.0, area_sq_meters), 3)
-        utilization = round((payload.headcount / max(1, safe_capacity)) * 100.0, 1)
-        net_flow = payload.inflow_per_min - payload.outflow_per_min
+        safe_area = area_sq_meters if (math.isfinite(area_sq_meters) and area_sq_meters > 0.0) else 10000.0
+        safe_cap = safe_capacity if safe_capacity > 0 else max(1, int(safe_area * 2.0))
+        crit_cap = critical_capacity if critical_capacity > 0 else max(1, int(safe_area * 4.0))
+
+        headcount = max(0, int(payload.headcount))
+        inflow = max(0, int(payload.inflow_per_min))
+        outflow = max(0, int(payload.outflow_per_min))
+
+        raw_density = headcount / safe_area
+        density = round(raw_density, 3) if math.isfinite(raw_density) else 0.0
+
+        raw_util = (headcount / safe_cap) * 100.0
+        utilization = round(raw_util, 1) if math.isfinite(raw_util) else 0.0
+
+        net_flow = inflow - outflow
+        speed_val = payload.avg_walking_speed_mps
+        speed = round(max(0.0, min(3.0, speed_val)), 2) if math.isfinite(speed_val) else 0.0
 
         # Risk level determination
         if density >= 4.0:
@@ -126,12 +141,12 @@ class ZoneLiveState(BaseModel):
             risk = RiskStatus.GREEN
 
         # Time to critical threshold (at 4.0 p/m^2)
-        time_to_crit = None
+        time_to_crit: Optional[float] = None
         if net_flow > 0:
-            critical_headcount = critical_capacity
-            remaining_headroom = critical_headcount - payload.headcount
+            remaining_headroom = crit_cap - headcount
             if remaining_headroom > 0:
-                time_to_crit = round(remaining_headroom / net_flow, 1)
+                ttc = remaining_headroom / net_flow
+                time_to_crit = round(ttc, 1) if math.isfinite(ttc) else None
             else:
                 time_to_crit = 0.0  # Already at or exceeding critical threshold
 
@@ -139,15 +154,15 @@ class ZoneLiveState(BaseModel):
             zone_id=payload.zone_id,
             name=name,
             zone_type=zone_type,
-            headcount=payload.headcount,
-            inflow_per_min=payload.inflow_per_min,
-            outflow_per_min=payload.outflow_per_min,
+            headcount=headcount,
+            inflow_per_min=inflow,
+            outflow_per_min=outflow,
             net_flow_rate=net_flow,
-            avg_walking_speed_mps=round(payload.avg_walking_speed_mps, 2),
+            avg_walking_speed_mps=speed,
             density_psm=density,
             capacity_utilization_pct=utilization,
-            safe_capacity=safe_capacity,
-            critical_capacity=critical_capacity,
+            safe_capacity=safe_cap,
+            critical_capacity=crit_cap,
             time_to_critical_mins=time_to_crit,
             risk_status=risk,
             last_updated=payload.timestamp,
@@ -197,12 +212,53 @@ class SimulatorControlRequest(BaseModel):
         None,
         description="Zone ID to inject an instantaneous surge into",
     )
+    target_zone_id: Optional[str] = Field(
+        None,
+        description="Alias for surge_zone_id",
+    )
     surge_count: Optional[int] = Field(
         5000,
         ge=100,
         le=50000,
         description="Number of pilgrims to suddenly add during surge injection",
     )
+    delta_headcount: Optional[int] = Field(
+        None,
+        description="Alias for surge_count",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            # Normalize action
+            act = data.get("action")
+            if isinstance(act, str):
+                act_lower = act.lower()
+                if act_lower in ["toggle_blockage", "blockage"]:
+                    data["action"] = "set_scenario"
+                    data.setdefault("scenario", SimulationScenario.PONTOON_BRIDGE_BLOCKAGE)
+                else:
+                    data["action"] = act_lower
+
+            # Normalize scenario if string
+            scen = data.get("scenario")
+            if isinstance(scen, str):
+                scen_upper = scen.upper()
+                data["scenario"] = scen_upper
+
+            # Handle aliases for zone id
+            zone = data.get("surge_zone_id") or data.get("target_zone_id")
+            if zone:
+                data["surge_zone_id"] = zone
+                data["target_zone_id"] = zone
+
+            # Handle aliases for count
+            cnt = data.get("surge_count") or data.get("delta_headcount")
+            if cnt is not None:
+                data["surge_count"] = cnt
+                data["delta_headcount"] = cnt
+        return data
 
 
 class SimulatorStatusResponse(BaseModel):

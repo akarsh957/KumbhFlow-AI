@@ -211,3 +211,38 @@ class TelemetrySnapshot(Base):
             f"<TelemetrySnapshot(zone='{self.zone_id}', density={self.density_psm:.2f} p/m2, "
             f"risk='{self.risk_status.value}', at='{self.recorded_at}')>"
         )
+
+
+class IncidentLog(Base):
+    """
+    Automated stampede threshold breach and operational incident audit log.
+    Persisted to PostgreSQL cold storage for post-event forensic replay.
+    """
+    __tablename__ = "incident_logs"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    zone_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("zones.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    severity: Mapped[str] = mapped_column(String(32), default="CRITICAL_WARNING", nullable=False)
+    current_density: Mapped[float] = mapped_column(Float, nullable=False)
+    predicted_density_15m: Mapped[float] = mapped_column(Float, nullable=False)
+    playbook_action: Mapped[str] = mapped_column(String(512), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="ACTIVE", nullable=False)
+    triggered_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+        index=True,
+    )
+
+    def __repr__(self) -> str:
+        return f"<IncidentLog(zone='{self.zone_id}', severity='{self.severity}', predicted={self.predicted_density_15m:.2f})>"
+

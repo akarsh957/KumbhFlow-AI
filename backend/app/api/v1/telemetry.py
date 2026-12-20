@@ -1,7 +1,7 @@
 import json
 import logging
 from typing import Dict, Any, List
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, Request, status
 from sse_starlette.sse import EventSourceResponse
 
 from app.schemas.telemetry import (
@@ -14,6 +14,7 @@ from app.schemas.telemetry import (
 )
 from app.services.telemetry_service import telemetry_service
 from app.services.crowd_simulator import crowd_simulator
+from app.services.ml_forecaster import ml_forecaster
 
 logger = logging.getLogger("kumbhflow.api.telemetry")
 router = APIRouter()
@@ -71,9 +72,9 @@ async def get_zone_history(zone_id: str) -> List[Dict[str, Any]]:
 @router.get(
     "/stream",
     summary="Server-Sent Events (SSE) live telemetry stream",
-    description="Real-time SSE event stream (text/event-stream) pushing 3-second crowd density ticks and graph impedance weights directly to the frontend Command Center.",
+    description="Real-time SSE event stream (text/event-stream) pushing live crowd density ticks and graph impedance weights directly to the frontend Command Center.",
 )
-async def stream_telemetry() -> EventSourceResponse:
+async def stream_telemetry(request: Request) -> EventSourceResponse:
     """
     Server-Sent Events stream delivering live ticks:
     Format:
@@ -81,7 +82,7 @@ async def stream_telemetry() -> EventSourceResponse:
       data: {"type": "telemetry_tick", "timestamp": "...", "zones": [...], "corridors": [...]}
     """
     return EventSourceResponse(
-        telemetry_service.subscribe_sse(),
+        telemetry_service.subscribe_sse(request=request),
         media_type="text/event-stream",
         ping=15,  # Send keep-alive comment every 15s
     )
@@ -107,6 +108,8 @@ async def control_simulator(
         await crowd_simulator.resume()
     elif action == "reset":
         crowd_simulator.reset()
+        ml_forecaster.active_incidents.clear()
+        await telemetry_service.ingest_batch(crowd_simulator.step())
     elif action == "inject_surge":
         if not request.surge_zone_id:
             raise HTTPException(
@@ -117,6 +120,7 @@ async def control_simulator(
             zone_id=request.surge_zone_id,
             count=request.surge_count or 5000,
         )
+        await telemetry_service.ingest_batch(crowd_simulator.step())
     elif action == "set_scenario":
         if not request.scenario:
             raise HTTPException(
@@ -124,10 +128,12 @@ async def control_simulator(
                 detail="Must specify 'scenario' when action is 'set_scenario'",
             )
         crowd_simulator.set_scenario(request.scenario)
+        await telemetry_service.ingest_batch(crowd_simulator.step())
 
     # If scenario was specified in any start/resume/inject action, apply it too
     if request.scenario and action != "set_scenario":
         crowd_simulator.set_scenario(request.scenario)
+        await telemetry_service.ingest_batch(crowd_simulator.step())
 
     return crowd_simulator.get_status()
 
